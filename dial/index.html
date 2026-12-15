@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Incentive Dial · Sigma plugin</title>
+<script src="../vendor/sdk-1.2.0.js"></script>
+<style>
+  :root{ --ink:#0E1013; --grey:#5C6168; --muted:#9A9EA4; --hair:#E6E5E1; --mist:#F3F3F1; --sand:#D8B67C;
+         --red:#CC4430; --green:#2B8C5A; }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:transparent;overflow:hidden}
+  body{font-family:Inter,"Source Sans 3",-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:var(--ink)}
+  #app{height:100%;display:flex;flex-direction:column;padding:4px 2px}
+  header{display:flex;align-items:flex-end;gap:24px;flex-wrap:wrap;margin-bottom:6px}
+  .k{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--grey);font-weight:700}
+  .v{font-size:34px;line-height:1.1;font-variant-numeric:tabular-nums}
+  .v.small{font-size:22px}
+  .pos{color:var(--green)} .neg{color:var(--red)}
+  #ctrl{margin-left:auto;display:flex;gap:6px;align-items:center}
+  button{border:1px solid var(--hair);background:#fff;color:var(--ink);font:inherit;font-size:12px;padding:7px 12px;border-radius:999px;cursor:pointer;transition:all .15s}
+  button:hover{border-color:var(--ink)}
+  button.primary{background:var(--ink);color:#fff;border-color:var(--ink)}
+  button.sand{background:var(--sand);border-color:var(--sand);color:var(--ink);font-weight:600}
+  #stage{flex:1;position:relative;min-height:0}
+  svg{width:100%;height:100%;display:block;touch-action:none}
+  .axis text{font-size:11px;fill:var(--muted)}
+  .grid line{stroke:#EFEEEA}
+  #handle{cursor:grab} #handle:active{cursor:grabbing}
+  #foot{font-size:11px;color:var(--muted);margin-top:4px}
+  #pending{color:var(--grey)}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div><div class="k">Incentive change per car</div><div class="v" id="chg">–</div></div>
+    <div><div class="k">Net impact</div><div class="v" id="net">–</div></div>
+    <div><div class="k">Sweet spot</div><div class="v small" id="best">–</div></div>
+    <div id="ctrl">
+      <button id="minus" title="−€250">−250</button>
+      <button id="plus" title="+€250">+250</button>
+      <button id="zero">Reset</button>
+      <button id="sweet" class="sand">Jump to sweet spot</button>
+    </div>
+  </header>
+  <div id="stage"><svg id="svg"></svg></div>
+  <div id="foot">Drag the handle along the curve, or use the arrow keys. <span id="pending"></span></div>
+</div>
+<script>
+(function () {
+  var demo = /[?&]demo/.test(location.search);
+  var client = demo ? null : (window.SigmaPlugin && window.SigmaPlugin.client);
+  var STEP = 250;
+  var st = { pts:[], cur:0, drag:null, committed:0 };
+
+  function val(v){ if (v==null) return null;
+    if (typeof v==='object' && !Array.isArray(v)){ if ('defaultValue' in v) return val(v.defaultValue); if ('value' in v) return val(v.value); }
+    if (Array.isArray(v)) return v.length ? val(v[0]) : null; return v; }
+  function eur(v, signed){ if (v==null || isNaN(v)) return '–'; var a=Math.abs(v), s=v<0?'−':(signed?'+':'');
+    if (a>=1e6) return s+'€'+(a/1e6).toFixed(2)+'m'; if (a>=1e3) return s+'€'+Math.round(a/1e3).toLocaleString('en-GB')+'k';
+    return s+'€'+Math.round(a); }
+  function chgText(v){ return (v>0?'+':v<0?'−':'')+'€'+Math.abs(Math.round(v)).toLocaleString('en-GB'); }
+  function netAt(x){ var p=st.pts; if (!p.length) return null; if (x<=p[0].x) return p[0].y; if (x>=p[p.length-1].x) return p[p.length-1].y;
+    for (var i=1;i<p.length;i++){ if (x<=p[i].x){ var t=(x-p[i-1].x)/(p[i].x-p[i-1].x); return p[i-1].y+(p[i].y-p[i-1].y)*t; } } return null; }
+  function best(){ var b=null; st.pts.forEach(function(p){ if(!b||p.y>b.y) b=p; }); return b; }
+
+  // ---------------------------------------------------------------- editor panel
+  if (client) client.config.configureEditorPanel([
+    { name:'source', type:'element' },
+    { name:'x', type:'column', source:'source', allowMultiple:false, allowedTypes:['number','integer'], label:'Incentive change' },
+    { name:'y', type:'column', source:'source', allowMultiple:false, allowedTypes:['number','integer'], label:'Net impact' },
+    { name:'changeVar', type:'variable', label:'Incentive change control' }
+  ]);
+  var cfg={}, unsub=null, unsubV=null;
+  function onConfig(c){
+    cfg=c||{};
+    if (unsub){ unsub(); unsub=null; } if (unsubV){ unsubV(); unsubV=null; }
+    if (cfg.source) unsub=client.elements.subscribeToElementData(cfg.source, onData);
+    if (cfg.changeVar){ var v=val(client.config.getVariable(cfg.changeVar)); if (v!=null){ st.cur=+v; st.committed=+v; }
+      unsubV=client.config.subscribeToWorkbookVariable(cfg.changeVar, function(v){ v=val(v); if(v!=null && st.drag==null){ st.cur=+v; st.committed=+v; draw(); } }); }
+    draw();
+  }
+  function onData(d){
+    var xs=d[cfg.x]||[], ys=d[cfg.y]||[], m={};
+    for (var i=0;i<xs.length;i++) if (xs[i]!=null && ys[i]!=null) m[+xs[i]]=(m[+xs[i]]||0)+(+ys[i]);
+    st.pts=Object.keys(m).map(function(k){ return {x:+k, y:m[k]}; }).sort(function(a,b){ return a.x-b.x; });
+    draw();
+  }
+  var commitT=null;
+  function commit(v){
+    v=Math.round(v/STEP)*STEP; st.cur=v; draw();
+    if (!client || !cfg.changeVar || v===st.committed) return;
+    document.getElementById('pending').textContent='Updating the Move Lab…';
+    clearTimeout(commitT);
+    commitT=setTimeout(function(){ client.config.setVariable(cfg.changeVar, v); st.committed=v;
+      setTimeout(function(){ document.getElementById('pending').textContent=''; }, 900); }, 120);
+  }
+
+  // ---------------------------------------------------------------- render
+  var svg=document.getElementById('svg'), NS='http://www.w3.org/2000/svg';
+  var geo=null;
+  function el(t,a,parent){ var e=document.createElementNS(NS,t); for (var k in a) e.setAttribute(k,a[k]); (parent||svg).appendChild(e); return e; }
+  function draw(){
+    var b=best(), n=netAt(st.cur);
+    document.getElementById('chg').textContent=chgText(st.cur);
+    var ne=document.getElementById('net'); ne.textContent=eur(n,true); ne.className='v '+(n==null?'':n>=0?'pos':'neg');
+    document.getElementById('best').textContent=b? eur(b.y,true)+' at '+chgText(b.x) : '–';
+    var W=svg.clientWidth, H=svg.clientHeight; svg.innerHTML='';
+    if (!W||!H) return;
+    if (!st.pts.length){ el('text',{x:W/2,y:H/2,'text-anchor':'middle',fill:'#9A9EA4','font-size':13}).textContent=cfg.source?'Loading…':'Pick a data source in the editor panel.'; return; }
+    var L=64,R=16,T=18,B=28, x0=st.pts[0].x, x1=st.pts[st.pts.length-1].x;
+    var ymin=Math.min(0, Math.min.apply(null, st.pts.map(function(p){return p.y;}))), ymax=Math.max(0, Math.max.apply(null, st.pts.map(function(p){return p.y;})));
+    var pad=(ymax-ymin)*0.08||1; ymin-=pad; ymax+=pad;
+    var sx=function(x){ return L+(x-x0)/(x1-x0)*(W-L-R); }, sy=function(y){ return T+(ymax-y)/(ymax-ymin)*(H-T-B); };
+    geo={sx:sx, inv:function(px){ return x0+(px-L)/(W-L-R)*(x1-x0); }, x0:x0, x1:x1};
+    // grid + axes
+    var g=el('g',{'class':'grid'}), ax=el('g',{'class':'axis'});
+    for (var i=0;i<=4;i++){ var yv=ymin+(ymax-ymin)*i/4, yy=sy(yv); el('line',{x1:L,x2:W-R,y1:yy,y2:yy},g);
+      el('text',{x:L-8,y:yy+4,'text-anchor':'end'},ax).textContent=eur(yv); }
+    for (var xv=Math.ceil(x0/1000)*1000; xv<=x1; xv+=1000) el('text',{x:sx(xv),y:H-8,'text-anchor':'middle'},ax).textContent=chgText(xv);
+    // gain / loss areas (clip above / below zero)
+    var defs=el('defs',{}), z=sy(0);
+    var cp=el('clipPath',{id:'up'},defs); el('rect',{x:0,y:0,width:W,height:z},cp);
+    var cn=el('clipPath',{id:'dn'},defs); el('rect',{x:0,y:z,width:W,height:H},cn);
+    var line=st.pts.map(function(p,i){ return (i?'L':'M')+sx(p.x).toFixed(1)+','+sy(p.y).toFixed(1); }).join('');
+    var area=line+'L'+sx(x1)+','+z+'L'+sx(x0)+','+z+'Z';
+    el('path',{d:area,fill:'#DDF0E5','clip-path':'url(#up)'}); el('path',{d:area,fill:'#F8E1DC','clip-path':'url(#dn)'});
+    el('line',{x1:L,x2:W-R,y1:z,y2:z,stroke:'#0E1013','stroke-width':1});
+    el('path',{d:line,fill:'none',stroke:'#0E1013','stroke-width':2.2,'stroke-linejoin':'round'});
+    // sweet spot
+    var b2=best(); if (b2){ var bx=sx(b2.x), by=sy(b2.y);
+      el('line',{x1:bx,x2:bx,y1:by,y2:z,stroke:'#D8B67C','stroke-dasharray':'3 3'});
+      el('circle',{cx:bx,cy:by,r:5,fill:'#D8B67C',stroke:'#fff','stroke-width':2});
+      var tl=el('text',{x:bx,y:by-10,'text-anchor':'middle','font-size':11,fill:'#9C7A45','font-weight':600}); tl.textContent='Sweet spot'; }
+    // handle at current value
+    var cx=sx(Math.max(x0,Math.min(x1,st.cur))), cy=sy(n==null?0:n);
+    el('line',{x1:cx,x2:cx,y1:T,y2:H-B,stroke:'#0E1013','stroke-width':1,'stroke-dasharray':'2 4',opacity:.5});
+    var hg=el('g',{id:'handle',tabindex:0});
+    el('circle',{cx:cx,cy:cy,r:16,fill:'#0E1013',opacity:.08},hg);
+    el('circle',{cx:cx,cy:cy,r:8,fill:'#0E1013',stroke:'#fff','stroke-width':3},hg);
+    var lab=el('g',{},hg), tw=82, lx=Math.max(L,Math.min(W-R-tw,cx-tw/2)), ly=Math.max(2,cy-44);
+    el('rect',{x:lx,y:ly,width:tw,height:24,rx:12,fill:'#0E1013'},lab);
+    var t=el('text',{x:lx+tw/2,y:ly+16,'text-anchor':'middle','font-size':12,fill:'#fff','font-weight':600},lab); t.textContent=chgText(st.cur);
+  }
+  function xFromEvent(e){ var r=svg.getBoundingClientRect(); return geo ? Math.max(geo.x0, Math.min(geo.x1, geo.inv(e.clientX-r.left))) : st.cur; }
+  svg.addEventListener('pointerdown', function(e){ if(!geo) return; st.drag=true; svg.setPointerCapture(e.pointerId); st.cur=Math.round(xFromEvent(e)/STEP)*STEP; draw(); });
+  svg.addEventListener('pointermove', function(e){ if(!st.drag) return; st.cur=Math.round(xFromEvent(e)/STEP)*STEP; draw(); });
+  svg.addEventListener('pointerup', function(){ if(!st.drag) return; st.drag=null; commit(st.cur); });
+  window.addEventListener('keydown', function(e){ if(e.key==='ArrowRight') commit(st.cur+STEP); if(e.key==='ArrowLeft') commit(st.cur-STEP); });
+  document.getElementById('minus').onclick=function(){ commit(st.cur-STEP); };
+  document.getElementById('plus').onclick=function(){ commit(st.cur+STEP); };
+  document.getElementById('zero').onclick=function(){ commit(0); };
+  document.getElementById('sweet').onclick=function(){ var b=best(); if(b) commit(b.x); };
+
+  if (client){ client.config.subscribe(onConfig); onConfig(client.config.get()); }
+  else { cfg={source:'demo'}; for (var x=-3000;x<=3000;x+=250){ var u=Math.max(-0.6,Math.min(0.6,0.09*x/1000)); st.pts.push({x:x,y:560*u*(3816-x+3600)-560*x}); } st.cur=1000; draw(); }
+  if (window.ResizeObserver) new ResizeObserver(draw).observe(document.getElementById('stage'));
+  window.addEventListener('resize', draw);
+})();
+</script>
+</body>
+</html>

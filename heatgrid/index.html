@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Trading Heat-grid · Sigma plugin</title>
+<script src="../vendor/sdk-1.2.0.js"></script>
+<style>
+  :root{
+    --ink:#0E1013; --grey:#5C6168; --muted:#9A9EA4; --hair:#E6E5E1; --mist:#F3F3F1; --paper:#fff;
+    --sand:#D8B67C; --red:#CC4430; --green:#2B8C5A; --amber:#D9962A;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:transparent;overflow:hidden}
+  body{font-family:Inter,"Source Sans 3",-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:var(--ink);font-size:12px}
+  #app{height:100%;display:flex;flex-direction:column;padding:4px 2px}
+  header{display:flex;align-items:center;gap:16px;margin-bottom:12px;flex-wrap:wrap}
+  #title{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--grey)}
+  #seg{display:flex;background:var(--mist);border-radius:999px;padding:3px}
+  #seg button{border:0;background:transparent;font:inherit;font-size:12px;color:var(--grey);padding:6px 14px;border-radius:999px;cursor:pointer;transition:all .15s}
+  #seg button.on{background:var(--ink);color:#fff}
+  #seg button:hover:not(.on){color:var(--ink)}
+  #legend{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--muted);font-size:11px}
+  #legend .bar{width:140px;height:8px;border-radius:999px}
+  #hint{color:var(--muted);font-size:11px}
+  #stage{flex:1;position:relative;min-height:0;overflow:auto}
+  table{border-collapse:separate;border-spacing:4px;width:100%;table-layout:fixed}
+  th{font-weight:500;color:var(--grey);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  thead th{text-align:center;padding-bottom:2px;height:28px;vertical-align:bottom}
+  tbody th{text-align:right;padding-right:8px;width:118px}
+  td{height:30px;border-radius:7px;text-align:center;font-size:11px;font-variant-numeric:tabular-nums;cursor:pointer;
+     transition:transform .12s, box-shadow .12s;position:relative;user-select:none}
+  td:hover{transform:scale(1.08);box-shadow:0 6px 18px rgba(14,16,19,.18);z-index:2}
+  td.na{background:var(--mist)!important;cursor:default;color:transparent}
+  td.na:hover{transform:none;box-shadow:none}
+  td.sig::after{content:"";position:absolute;top:4px;right:4px;width:6px;height:6px;border-radius:50%;background:var(--ink)}
+  td.sel{outline:2.5px solid var(--ink);outline-offset:1px}
+  #tip{position:fixed;pointer-events:none;background:var(--ink);color:#fff;border-radius:10px;padding:10px 12px;font-size:12px;
+       min-width:190px;box-shadow:0 10px 30px rgba(0,0,0,.25);opacity:0;transition:opacity .1s;z-index:10}
+  #tip .t{font-weight:700;font-size:13px;margin-bottom:6px}
+  #tip .r{display:flex;justify-content:space-between;gap:16px;color:#C9CDD2;line-height:1.6}
+  #tip .r b{color:#fff;font-weight:600}
+  #tip .s{margin-top:6px;color:var(--sand);font-size:11px;text-transform:uppercase;letter-spacing:.04em}
+  #tip .c{margin-top:6px;color:#8D949D;font-size:11px}
+  #toast{position:fixed;left:50%;bottom:14px;transform:translateX(-50%) translateY(20px);background:var(--ink);color:#fff;
+         padding:8px 16px;border-radius:999px;font-size:12px;opacity:0;transition:all .2s}
+  #toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+  #empty{color:var(--muted);padding:24px;text-align:center}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div id="title">Market × model line</div>
+    <div id="seg"></div>
+    <div id="hint">Click a cell to model it</div>
+    <div id="legend"><span id="lo"></span><span class="bar" id="lbar"></span><span id="hi"></span></div>
+  </header>
+  <div id="stage"><div id="empty">Loading…</div></div>
+</div>
+<div id="tip"></div>
+<div id="toast"></div>
+<script>
+(function () {
+  var demo = /[?&]demo/.test(location.search);
+  var client = demo ? null : (window.SigmaPlugin && window.SigmaPlugin.client);
+  var C = { ink:'#0E1013', red:'#CC4430', green:'#2B8C5A', mist:'#F3F3F1', sand:'#D8B67C', paper:'#FFFFFF' };
+
+  var METRICS = {
+    ovp: { label:'Orders vs plan', fmt:function(v){return (v>0?'+':'')+(v*100).toFixed(0)+'%';},
+           color:function(v){ return diverge(v, 0.25); }, lo:'−25%', hi:'+25%',
+           bar:'linear-gradient(90deg,'+C.red+',#F4F1EC,'+C.green+')' },
+    dos: { label:'Days of supply', fmt:function(v){return Math.round(v)+'d';},
+           color:function(v){ return v>90 ? mix('#F6D9D3', C.red, Math.min(1,(v-90)/90)) : mix('#F7F4EE', C.sand, Math.max(0,(v-20)/70)); },
+           lo:'20', hi:'180+', bar:'linear-gradient(90deg,#F7F4EE,'+C.sand+',#F6D9D3,'+C.red+')' },
+    inc: { label:'Incentive per car', fmt:function(v){return '€'+(v/1000).toFixed(1)+'k';},
+           color:function(v){ return mix('#F5F5F3', C.ink, Math.min(1, v/7500)); }, lo:'€0', hi:'€7.5k',
+           bar:'linear-gradient(90deg,#F5F5F3,'+C.ink+')' }
+  };
+  var state = { metric:'ovp', rows:[], selM:null, selD:null };
+
+  function hex(h){ h=h.replace('#',''); return [0,2,4].map(function(i){return parseInt(h.substr(i,2),16);}); }
+  function mix(a,b,t){ var x=hex(a), y=hex(b); t=Math.max(0,Math.min(1,t||0));
+    return 'rgb('+x.map(function(v,i){return Math.round(v+(y[i]-v)*t);}).join(',')+')'; }
+  function diverge(v,span){ if(v==null||isNaN(v)) return C.mist; var t=Math.max(-1,Math.min(1,v/span));
+    return t<0 ? mix('#F4F1EC', C.red, -t) : mix('#F4F1EC', C.green, t); }
+  function textOn(bg){ var m=bg.match(/\d+/g); if(!m) return C.ink; var l=(0.299*m[0]+0.587*m[1]+0.114*m[2]); return l<140?'#fff':C.ink; }
+  function val(v){ if (v==null) return null;
+    if (typeof v==='object'){ if ('defaultValue' in v) return val(v.defaultValue); if ('value' in v) return val(v.value); }
+    if (Array.isArray(v)) return v.length ? val(v[0]) : null; return v; }
+
+  // ---------------------------------------------------------------- editor panel
+  var panel = [
+    { name:'source', type:'element' },
+    { name:'market', type:'column', source:'source', allowMultiple:false, label:'Row (market)' },
+    { name:'model', type:'column', source:'source', allowMultiple:false, label:'Column (model line)' },
+    { name:'ovp', type:'column', source:'source', allowMultiple:false, allowedTypes:['number','integer'], label:'Orders vs plan' },
+    { name:'dos', type:'column', source:'source', allowMultiple:false, allowedTypes:['number','integer'], label:'Days of supply' },
+    { name:'inc', type:'column', source:'source', allowMultiple:false, allowedTypes:['number','integer'], label:'Incentive per car' },
+    { name:'signal', type:'column', source:'source', allowMultiple:false, label:'Signal (optional)' },
+    { name:'marketVar', type:'variable', label:'Set market control' },
+    { name:'modelVar', type:'variable', label:'Set model line control' },
+    { name:'onPick', type:'action-trigger', label:'After a pick (e.g. go to Move Lab)' },
+    { name:'title', type:'text', label:'Title', defaultValue:'Market × model line' },
+    { name:'hint', type:'text', label:'Hint', defaultValue:'Click a cell to model it' }
+  ];
+  if (client) client.config.configureEditorPanel(panel);
+
+  var seg = document.getElementById('seg');
+  Object.keys(METRICS).forEach(function(k){
+    var b=document.createElement('button'); b.textContent=METRICS[k].label; b.dataset.k=k;
+    b.onclick=function(){ state.metric=k; draw(); }; seg.appendChild(b);
+  });
+
+  var cfg = {}, unsub = null, unsubM = null, unsubD = null;
+  function onConfig(c){
+    cfg = c || {};
+    document.getElementById('title').textContent = cfg.title || 'Market × model line';
+    document.getElementById('hint').textContent = cfg.hint || '';
+    if (unsub) { unsub(); unsub=null; }
+    if (cfg.source) unsub = client.elements.subscribeToElementData(cfg.source, onData);
+    if (unsubM) { unsubM(); unsubM=null; } if (unsubD) { unsubD(); unsubD=null; }
+    if (cfg.marketVar) { state.selM = val(client.config.getVariable(cfg.marketVar));
+      unsubM = client.config.subscribeToWorkbookVariable(cfg.marketVar, function(v){ state.selM=val(v); draw(); }); }
+    if (cfg.modelVar) { state.selD = val(client.config.getVariable(cfg.modelVar));
+      unsubD = client.config.subscribeToWorkbookVariable(cfg.modelVar, function(v){ state.selD=val(v); draw(); }); }
+    draw();
+  }
+  function onData(d){
+    var col=function(k){ return cfg[k] && d[cfg[k]] ? d[cfg[k]] : []; };
+    var m=col('market'), n=m.length, rows=[];
+    for (var i=0;i<n;i++) rows.push({ m:m[i], d:col('model')[i], ovp:col('ovp')[i], dos:col('dos')[i],
+                                      inc:col('inc')[i], sig:col('signal')[i] });
+    state.rows = rows; draw();
+  }
+
+  // ---------------------------------------------------------------- render
+  var stage=document.getElementById('stage'), tip=document.getElementById('tip');
+  function draw(){
+    Array.prototype.forEach.call(seg.children, function(b){ b.classList.toggle('on', b.dataset.k===state.metric); });
+    var M = METRICS[state.metric];
+    document.getElementById('lo').textContent=M.lo; document.getElementById('hi').textContent=M.hi;
+    document.getElementById('lbar').style.background=M.bar;
+    if (!state.rows.length){ stage.innerHTML='<div id="empty">'+(cfg.source?'Loading…':'Pick a data source in the editor panel.')+'</div>'; return; }
+    var markets={}, models={};
+    state.rows.forEach(function(r){ if(r.m!=null){ markets[r.m]=(markets[r.m]||0)+(+r.ovp||0)*0+1; } if(r.d!=null) models[r.d]=1; });
+    var mk = Object.keys(markets).sort(function(a,b){ return avg(b)-avg(a); });
+    function avg(m){ var s=0,c=0; state.rows.forEach(function(r){ if(r.m===m && r.ovp!=null){ s+= +r.ovp; c++; } }); return c? s/c : 0; }
+    var md = Object.keys(models).sort();
+    var idx={}; state.rows.forEach(function(r){ idx[r.m+'|'+r.d]=r; });
+    var h='<table><thead><tr><th></th>'+md.map(function(d){return '<th title="'+d+'">'+d+'</th>';}).join('')+'</tr></thead><tbody>';
+    mk.forEach(function(m){
+      h+='<tr><th title="'+m+'">'+m+'</th>';
+      md.forEach(function(d){
+        var r=idx[m+'|'+d], v=r?r[state.metric]:null;
+        if (!r || v==null){ h+='<td class="na"></td>'; return; }
+        var bg=M.color(+v), cls=[];
+        if (r.sig && r.sig!=='On track') cls.push('sig');
+        if (state.selM===m && state.selD===d) cls.push('sel');
+        h+='<td class="'+cls.join(' ')+'" data-k="'+encodeURIComponent(m+'|'+d)+'" style="background:'+bg+';color:'+textOn(bg)+'">'+M.fmt(+v)+'</td>';
+      });
+      h+='</tr>';
+    });
+    stage.innerHTML=h+'</tbody></table>';
+    stage.querySelectorAll('td[data-k]').forEach(function(td){
+      var r=idx[decodeURIComponent(td.dataset.k)];
+      td.onmousemove=function(e){ showTip(e,r); };
+      td.onmouseleave=function(){ tip.style.opacity=0; };
+      td.onclick=function(){ pick(r); };
+    });
+  }
+  function showTip(e,r){
+    var f=METRICS;
+    tip.innerHTML='<div class="t">'+r.m+' · '+r.d+'</div>'+
+      '<div class="r">Orders vs plan <b>'+(r.ovp==null?'–':f.ovp.fmt(+r.ovp))+'</b></div>'+
+      '<div class="r">Days of supply <b>'+(r.dos==null?'–':Math.round(r.dos))+'</b></div>'+
+      '<div class="r">Incentive per car <b>'+(r.inc==null?'–':'€'+Math.round(r.inc).toLocaleString('en-GB'))+'</b></div>'+
+      (r.sig && r.sig!=='On track' ? '<div class="s">● '+r.sig+'</div>' : '')+
+      '<div class="c">Click to model this move</div>';
+    var x=e.clientX+14, y=e.clientY+14, w=220, hgt=150;
+    if (x+w>window.innerWidth) x=e.clientX-w-10; if (y+hgt>window.innerHeight) y=e.clientY-hgt-10;
+    tip.style.left=x+'px'; tip.style.top=y+'px'; tip.style.opacity=1;
+  }
+  function toast(t){ var el=document.getElementById('toast'); el.textContent=t; el.classList.add('on');
+    clearTimeout(toast._t); toast._t=setTimeout(function(){ el.classList.remove('on'); }, 1600); }
+  function pick(r){
+    state.selM=r.m; state.selD=r.d; draw();
+    if (!client) return;
+    if (cfg.marketVar) client.config.setVariable(cfg.marketVar, r.m);
+    if (cfg.modelVar) client.config.setVariable(cfg.modelVar, r.d);
+    toast(r.m+' · '+r.d+(cfg.onPick ? ' — opening the Move Lab' : ' selected'));
+    if (cfg.onPick) setTimeout(function(){ client.config.triggerAction(cfg.onPick); }, 250);
+  }
+
+  if (client){ client.config.subscribe(onConfig); onConfig(client.config.get()); }
+  else { // standalone preview with sample data
+    cfg={ title:'Market × model line (preview)', hint:'Sample data' };
+    var ms=['Germany','United Kingdom','United States','Sweden','Norway','China'], ds=['Compact BEV','Large BEV','Small SUV','Mid SUV PHEV','Large SUV PHEV'];
+    ms.forEach(function(m,i){ ds.forEach(function(d,j){ var s=Math.sin(i*3+j*1.7);
+      state.rows.push({m:m,d:d,ovp:s*0.3,dos:40+Math.abs(Math.cos(i+j))*150,inc:800+Math.abs(s)*6000,sig:(i+j)%7===0?'Behind plan, stock building':'On track'}); }); });
+    draw();
+  }
+  if (window.ResizeObserver) new ResizeObserver(function(){ /* table layout reflows itself */ }).observe(stage);
+})();
+</script>
+</body>
+</html>
