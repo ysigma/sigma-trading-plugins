@@ -4,6 +4,7 @@
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>Trading Heat-grid · Sigma plugin</title>
+<script>/* the UMD SDK reads React at load; these plugins only use the plain client */ window.React = window.React || { createContext: function (v) { return { Provider: null, _currentValue: v }; }, createElement: function () { return null; } };</script>
 <script src="../vendor/sdk-1.2.0.js"></script>
 <style>
   :root{
