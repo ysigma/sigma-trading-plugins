@@ -29,7 +29,7 @@
   th{font-weight:500;color:var(--grey);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   thead th{text-align:center;padding-bottom:2px;height:28px;vertical-align:bottom}
   tbody th{text-align:right;padding-right:8px;width:118px}
-  td{height:30px;border-radius:7px;text-align:center;font-size:11px;font-variant-numeric:tabular-nums;cursor:pointer;
+  td{height:var(--rh,30px);border-radius:7px;text-align:center;font-size:11px;font-variant-numeric:tabular-nums;cursor:pointer;
      transition:transform .12s, box-shadow .12s;position:relative;user-select:none}
   td:hover{transform:scale(1.08);box-shadow:0 6px 18px rgba(14,16,19,.18);z-index:2}
   td.na{background:var(--mist)!important;cursor:default;color:transparent}
@@ -163,12 +163,19 @@
       h+='</tr>';
     });
     stage.innerHTML=h+'</tbody></table>';
+    state.nRows=mk.length; fitRows();
     stage.querySelectorAll('td[data-k]').forEach(function(td){
       var r=idx[decodeURIComponent(td.dataset.k)];
       td.onmousemove=function(e){ showTip(e,r); };
       td.onmouseleave=function(){ tip.style.opacity=0; };
       td.onclick=function(){ pick(r); };
     });
+  }
+  // shrink rows so every market fits the element without scrolling (18-34px)
+  function fitRows(){
+    if (!state.nRows) return;
+    var rh=Math.floor((stage.clientHeight-40)/state.nRows)-4;
+    stage.style.setProperty('--rh', Math.max(18, Math.min(34, rh))+'px');
   }
   function showTip(e,r){
     var f=METRICS;
@@ -201,7 +208,7 @@
       state.rows.push({m:m,d:d,ovp:s*0.3,dos:40+Math.abs(Math.cos(i+j))*150,inc:800+Math.abs(s)*6000,sig:(i+j)%7===0?'Behind plan, stock building':'On track'}); }); });
     draw();
   }
-  if (window.ResizeObserver) new ResizeObserver(function(){ /* table layout reflows itself */ }).observe(stage);
+  if (window.ResizeObserver) new ResizeObserver(function(){ fitRows(); }).observe(stage);
 })();
 </script>
 </body>
